@@ -50,7 +50,7 @@ def _init_log():
 
 
 APP_TITLE = '言札'
-VERSION = '0.8.0'
+VERSION = '0.8.1'
 
 # ---------------- 文件夹批量导入 ----------------
 # 「整个文件夹一起转」是最常被问的一个用法：一季播客、一整场会议、
@@ -1871,11 +1871,63 @@ class Api:
         if os.path.exists(p):
             os.startfile(p)
 
+    # ---------------- 版本与更新
+    # 只在用户点「检查更新」时联网一次：一个 GET，不带任何本机信息、不传任何内容。
+    REPO_URL = 'https://github.com/podcatcher962/YanZha'
+    PAGE_URL = 'https://podcatcher962.github.io/yanzha/'
+    API_URL = ('https://api.github.com/repos/podcatcher962'
+               '/YanZha/releases/latest')
+
+    @_logged
+    def open_url(self, url):
+        """只放行本软件自己的地址：界面里的链接都是自己写的，
+        但万一哪天模板拼错，也不该把用户带去别的地方。"""
+        u = (url or '').strip()
+        if not (u.startswith('https://github.com/podcatcher962/') or
+                u.startswith('https://podcatcher962.github.io/')):
+            return {'ok': False}
+        try:
+            os.startfile(u)
+            return {'ok': True}
+        except Exception:
+            return {'ok': False}
+
+    @_logged
+    def check_update(self):
+        """查 GitHub 上的最新版本。8 秒超时，失败就把原因原样带回去，
+        界面上写人话，不弹系统框。"""
+        out = {'cur': VERSION, 'latest': '', 'has_new': False,
+               'older': False, 'url': self.PAGE_URL, 'err': None}
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                self.API_URL,
+                headers={'User-Agent': 'YanZha/' + VERSION,
+                         'Accept': 'application/vnd.github+json'})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read().decode('utf-8'))
+            latest = str(data.get('tag_name') or '').strip().lstrip('vV')
+            out['latest'] = latest
+            c, l = _ver_nums(VERSION), _ver_nums(latest)
+            out['has_new'] = l > c
+            out['older'] = (0, 0, 0) < l < c
+        except Exception as e:
+            out['err'] = type(e).__name__
+        return out
+
     def open_repo(self):
         try:
             os.startfile('https://podcatcher962.github.io/yanzha/')
         except Exception:
             pass
+
+
+def _ver_nums(s):
+    """'v1.2.3' -> (1, 2, 3)。只比前三段数字，-beta 这类后缀不管。"""
+    n = [int(x) for x in re.findall(r'\d+', s or '')[:3]]
+    while len(n) < 3:
+        n.append(0)
+    return tuple(n)
 
 
 def _find_main_window(title):
@@ -1967,6 +2019,14 @@ def _after_start(api=None):
     except Exception:
         log.exception('处理命令行文件失败')
     # --auto：命令行带入文件后直接开转，做批量回归用（正常使用不用管它）
+    # --about：启动就把「关于」打开。发版前验仓库按钮、检查更新用，正常使用不用管它
+    if '--about' in sys.argv and api is not None:
+        try:
+            api._window.evaluate_js('about()')
+            log.info('--about：已打开关于页')
+        except Exception:
+            log.exception('--about 打开关于页失败')
+
     if '--auto' in sys.argv and api is not None:
         try:
             log.info('--auto：直接开始转写')

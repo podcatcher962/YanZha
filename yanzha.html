@@ -108,6 +108,10 @@
   .btn-ghost{background:transparent; color:var(--tx2); border:1px solid var(--line);}
   .btn-ghost:hover{color:var(--tx); border-color:var(--line2);}
   .btn-ghost:disabled{opacity:.4; cursor:not-allowed;}
+  /* 关于页：仓库与检查更新的两个按钮 */
+  .aboutbtns{display:flex; gap:8px; margin:10px 0 8px; flex-wrap:wrap;}
+  .aboutbtns .btn{flex:0 0 auto;}
+
   .list{flex:1; overflow-y:auto; padding:4px 12px 12px; display:flex; flex-direction:column;}
   .empty{
     color:var(--tx3); font-size:12.5px; text-align:center; padding:0 24px;
@@ -609,7 +613,7 @@
 
 <script>
 let state = [], sel = -1, results = {}, busy = false, t0 = 0;
-const APP_VER = '0.8.0';
+const APP_VER = '0.8.1';
 
 const $ = id => document.getElementById(id);
 
@@ -1766,6 +1770,36 @@ document.addEventListener('keydown', e=>{ if (e.key === 'Escape') closeModal(); 
 function help(){ openModal('使用说明', HELP_HTML); }
 function about(){ openModal('关于言札', ABOUT_HTML); }
 
+/* 关于页两个按钮：打开仓库 / 检查更新。只有点检查更新才联网一次。 */
+async function openRepo(){ try{ await pywebview.api.open_url('https://github.com/podcatcher962/YanZha'); }catch(e){} }
+async function openDl(){ try{ await pywebview.api.open_url('https://podcatcher962.github.io/yanzha/'); }catch(e){} }
+async function checkUpd(){
+  const b = $('btnUpd'), m = $('updmsg');
+  if (!b || b.disabled) return;
+  const old = b.textContent;
+  b.disabled = true; b.textContent = '检查中…';
+  if (m){ m.className = 'thin'; m.textContent = '正在连 GitHub 查版本…'; }
+  let r = null;
+  try { r = await pywebview.api.check_update(); }
+  catch(e){ r = {err: String((e && e.message) || e)}; }
+  b.disabled = false; b.textContent = old;
+  if (!m) return;
+  if (!r || r.err){
+    m.className = 'thin';
+    m.innerHTML = '连不上 GitHub（' + ((r && r.err) || '网络') + '）。可以点上面「打开 GitHub 仓库」自己看最新版。';
+    return;
+  }
+  if (r.has_new){
+    m.innerHTML = '发现新版 <b>v' + r.latest + '</b>（你在 v' + r.cur + '）。' +
+      '<a href="#" onclick="openDl(); return false;">去官方页面下载</a>';
+  } else if (r.older){
+    m.innerHTML = '你这一版 <b>v' + r.cur + '</b> 比官方最新 v' + r.latest +
+      ' 还新，可能不是官方发布的包。建议从<a href="#" onclick="openDl(); return false;">官方页面</a>重新下载。';
+  } else {
+    m.innerHTML = '已是最新版本 v' + r.cur + '。';
+  }
+}
+
 const HELP_HTML = `
 <h4>三步用完</h4>
 <ul>
@@ -1903,13 +1937,13 @@ const HELP_HTML = `
   <li>速度大约 <b>1 小时音频 3 分钟</b>，取决于机器</li>
   <li>转写结果是机器听出来的，<span class="warn">人名、数字、专业词容易错</span>，重要内容请人工核对；同一批录音反复出现的那几个词，写进<b>术语表</b>就不用每次改</li>
   <li>导出的 txt / md / Word 末尾都会自动带一句同样的提醒，转发给别人时也说得清</li>
-  <li>全程在本机跑，不联网；断网、拔网线都不影响</li>
+  <li>全程在本机跑；断网、拔网线都不影响（只有「检查更新」要联网，用不上就不点）</li>
   <li>日志在 <code>%LOCALAPPDATA%\\YanZha\\yanzha.log</code>，出问题可以发给作者</li>
 </ul>`;
 
 const ABOUT_HTML = `
 <p><b>言札 v${APP_VER}</b>　录音／视频 → 文字稿，全程在本机完成。</p>
-<p class="thin">不上传 · 不要账号 · 不限时长 · 不联网</p>
+<p class="thin">不上传 · 不要账号 · 不限时长 · 默认离线<br>唯一的联网动作是「检查更新」：点它才向 GitHub 查一次版本号，就一次，不带任何本机信息。</p>
 
 <h4>免责声明</h4>
 <ul>
@@ -1917,7 +1951,7 @@ const ABOUT_HTML = `
   <li>你应当确保对所处理的音视频<b>享有合法权利</b>，或已取得权利人许可。因内容来源产生的任何纠纷，由使用者自行承担。</li>
   <li>转写结果由机器自动生成，<b>可能存在错误</b>，不构成任何形式的证据或凭据。涉及法律、医疗、财务、人事等重大事项时，请以人工核对为准。</li>
   <li>软件按「现状」提供，作者不对使用后果承担任何责任。</li>
-  <li>程序不联网、不上传、不写注册表、不收集任何使用数据。</li>
+  <li>程序平时不联网、不上传、不写注册表、不收集任何使用数据。只有你点「检查更新」时，才会向 GitHub 查一次版本号——就一次，不带任何本机信息、不传任何文件。</li>
 </ul>
 
 <h4>开源许可</h4>
@@ -1935,10 +1969,18 @@ const ABOUT_HTML = `
 </ul>
 <p class="thin">各组件的许可全文见安装目录下 licenses/ 与 THIRD-PARTY-NOTICES.md。</p>
 
+<h4>版本与更新</h4>
+<p>当前版本 <b>v${APP_VER}</b></p>
+<div class="aboutbtns">
+  <button class="btn btn-main" onclick="openRepo()">打开 GitHub 仓库</button>
+  <button class="btn btn-ghost" id="btnUpd" onclick="checkUpd()">检查更新</button>
+</div>
+<p class="thin" id="updmsg">点「检查更新」会去 GitHub 查一次版本号，就一次；不点就一直是离线的。</p>
+<p class="thin">仓库地址：<code>github.com/podcatcher962/YanZha</code>（也可以选中复制）<br>
+问题反馈、历史版本都在这里。如果这一版是别人转发或改过的，从官方页面重新下载就回到官方版本。</p>
+
 <h4>关于作者</h4>
-<p>© 永远的兰兰 · Lanlan Eternal</p>
-<p>开源仓库：<span class="thin">github.com/podcatcher962/YanZha</span><br>
-问题反馈、版本更新都在这里；也可以在上面的页面直接提 Issue。</p>`;
+<p>© 永远的兰兰 · Lanlan Eternal</p>`;
 
 /* 拖放：拿得到路径就加，拿不到就提示用按钮（浏览器内核限制）。
    拖文件夹也行 —— 目录展开在 Python 那边做，这里不用区分。 */
