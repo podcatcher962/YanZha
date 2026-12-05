@@ -96,6 +96,8 @@
     display:flex; flex-direction:column; background:var(--panel);
   }
   .left-top{padding:14px 16px 10px; display:flex; gap:8px;}
+  /* 批量转写时的一行汇总：十二条排下去，光看单条进度不知道还剩多少 */
+  .qbar{padding:0 16px 8px; font-size:11.5px; color:var(--tx3); letter-spacing:.2px;}
   .btn{
     border:none; border-radius:8px; cursor:pointer; font-family:inherit;
     font-size:13px; padding:9px 14px; transition:.15s; white-space:nowrap;
@@ -131,6 +133,8 @@
       white-space:nowrap; padding-right:22px;}
   .meta{font-size:11px; color:var(--tx3); margin-top:3px; display:flex; gap:10px;}
   .meta .err{color:var(--err);}
+  .meta .sub{color:var(--tx3); opacity:.85; max-width:130px; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap;}
   .bar{height:3px; background:var(--bar); border-radius:2px; margin-top:8px; overflow:hidden;}
   .bar i{display:block; height:100%; width:0; background:var(--acc); transition:width .25s;}
   .item.done .bar i{background:var(--ok);}
@@ -486,15 +490,18 @@
 <main>
   <div class="left">
     <div class="left-top">
-      <button class="btn btn-main" id="btnAdd" onclick="pick()">添加音视频文件</button>
+      <button class="btn btn-main" id="btnAdd" onclick="pick()" title="添加音视频文件，可多选">添加文件</button>
+      <button class="btn btn-ghost" id="btnFolder" onclick="pickFolder()" title="选一个文件夹，里面的音频会一起排队转写">文件夹</button>
       <button class="btn btn-ghost" id="btnClear" onclick="clearAll()">清空</button>
     </div>
+    <div class="qbar" id="qbar" hidden></div>
     <div class="draftbar" id="draftBar" hidden onclick="showDrafts()">
       <span>有 <b id="draftN">0</b> 份没导出的稿子</span><em>点这里接着改</em>
     </div>
     <div class="list" id="list">
       <div class="empty" id="emptyTip">
-        把 <b>录音 / 播客 / 会议 / 视频</b> 拖进来，<br>或点上面的按钮选择<br><br>
+        把 <b>录音 / 播客 / 会议 / 视频</b> 拖进来，<br>
+        或点上面的按钮选择 · 也可以直接选一整个文件夹<br><br>
         不上传，不联网，不花钱
       </div>
     </div>
@@ -602,7 +609,7 @@
 
 <script>
 let state = [], sel = -1, results = {}, busy = false, t0 = 0;
-const APP_VER = '0.7.2';
+const APP_VER = '0.8.0';
 
 const $ = id => document.getElementById(id);
 
@@ -632,6 +639,7 @@ function renderList(st){
     d.onclick = () => select(it.idx);
     const pct = Math.round((it.progress||0)*100);
     let meta = [];
+    if (it.sub) meta.push(`<span class="sub">${esc(it.sub)}</span>`);
     if (it.status==='done' && it.chars) meta.push(`${it.chars} 字`);
     if (it.duration) meta.push(fmtDur(it.duration));
     if (it.status==='run'){
@@ -648,6 +656,24 @@ function renderList(st){
     box.appendChild(d);
   });
   if (!busy) $('fstate').textContent = state.length ? `${state.length} 个文件` : '就绪';
+  updQ(state);
+}
+
+/* 队列汇总。一条的时候没必要，两条以上才显示 —— 批量导入之后，
+   最想知道的是「还剩几个」，而不是某一条转到百分之几。 */
+function updQ(st){
+  const bar = $('qbar');
+  if (!bar) return;
+  if (st.length < 2){ bar.hidden = true; return; }
+  const done = st.filter(x=>x.status==='done').length;
+  const err = st.filter(x=>x.status==='error').length;
+  const run = st.filter(x=>x.status==='run').length;
+  let s = `共 ${st.length} 条 · 已完成 ${done}`;
+  if (err) s += ` · 失败 ${err}`;
+  if (run) s += ` · 正在转 ${run}`;
+  if (done === st.length) s += ' · 全部完成';
+  bar.hidden = false;
+  bar.textContent = s;
 }
 /* 剩余时间：拿最近一小段的推进速度外推。
    进度分三段（解码 10% / 识别 62% / 分人 9%），速率差很多，
@@ -683,6 +709,7 @@ function onAllDone(sec){
   $('btnStart').textContent = '开始转写';
   $('btnStart').disabled = false;
   $('btnAdd').disabled = false;
+  $('btnFolder').disabled = false;
   $('btnClear').disabled = false;
   $('fstate').textContent = '全部完成 · 用时 ' + sec + ' 秒';
   renderList(state);
@@ -693,6 +720,17 @@ function esc(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;'
 
 async function pick(){
   await pywebview.api.pick_files();
+}
+/* 文件夹导入：一次可能几十上百条，所以按钮单独一个、结果单独说一句。
+   不说「加了 N 个」的话，用户选完看列表没动（列表在下面）会以为没反应。 */
+async function pickFolder(){
+  if (busy) return;
+  const r = await pywebview.api.pick_folder();
+  if (!r || (!r.added && !r.skipped)) return;
+  if (r.error){ $('fstate').textContent = r.error; return; }
+  let s = `「${r.folder}」加入 ${r.added} 个`;
+  if (r.skipped) s += `，跳过 ${r.skipped} 个（重复或不是音频）`;
+  $('fstate').textContent = s;
 }
 function del(i){ pywebview.api.remove(i); }
 
@@ -792,6 +830,7 @@ async function start(){
   for (const k in progTrack) delete progTrack[k];
   $('btnStart').textContent = '停止';
   $('btnAdd').disabled = true;
+  $('btnFolder').disabled = true;
   $('btnClear').disabled = true;
   $('fstate').textContent = '开始…';
 }
@@ -1730,10 +1769,16 @@ function about(){ openModal('关于言札', ABOUT_HTML); }
 const HELP_HTML = `
 <h4>三步用完</h4>
 <ul>
-  <li>点「添加音视频文件」，或把文件拖进窗口</li>
+  <li>点「添加文件」选几个，或把文件拖进窗口</li>
   <li>点「开始转写」，等进度走完</li>
   <li>右侧看稿，点「导出」选格式</li>
 </ul>
+
+<h4>一整个文件夹一起转</h4>
+<p>点「文件夹」，选一个放着音频的目录，里面的音频会按文件名顺序<b>全部排进队列</b>，
+一次转完。子文件夹也会扫（播客的 CD1、CD2，有声书的「第一回」目录都算），
+排序按数字走，第 2 集排在第 10 集前面。重复的文件自动跳过。</p>
+<p>直接把文件夹拖进窗口也一样。</p>
 
 <h4>视频里本来就有字幕？不用识别</h4>
 <p>有些视频（网课、录屏、压好的影视）里带一条<b>独立的字幕流</b>，就是播放器里能开关的那种。
@@ -1895,14 +1940,22 @@ const ABOUT_HTML = `
 <p>开源仓库：<span class="thin">github.com/podcatcher962/YanZha</span><br>
 问题反馈、版本更新都在这里；也可以在上面的页面直接提 Issue。</p>`;
 
-/* 拖放：拿得到路径就加，拿不到就提示用按钮（浏览器内核限制） */
+/* 拖放：拿得到路径就加，拿不到就提示用按钮（浏览器内核限制）。
+   拖文件夹也行 —— 目录展开在 Python 那边做，这里不用区分。 */
 document.addEventListener('dragover', e=>{ e.preventDefault(); });
 document.addEventListener('drop', async e=>{
   e.preventDefault();
   const fs = [...(e.dataTransfer.files||[])];
   const paths = fs.map(f=>f.path).filter(Boolean);
-  if (paths.length) { await pywebview.api.add_paths(paths); }
-  else if (fs.length) { $('fstate').textContent = '请用「添加音视频文件」按钮选择（拖放受内核限制）'; }
+  if (paths.length) {
+    const r = await pywebview.api.add_paths(paths);
+    if (r && (r.added || r.skipped)){
+      let s = `加入 ${r.added} 个`;
+      if (r.skipped) s += `，跳过 ${r.skipped} 个`;
+      $('fstate').textContent = s;
+    }
+  }
+  else if (fs.length) { $('fstate').textContent = '请用「添加文件」或「文件夹」按钮选择（拖放受内核限制）'; }
 });
 
 let booted = false, booting = false;
@@ -1932,9 +1985,25 @@ async function boot(){
     $('nspkWrap').classList.toggle('off', !spkOn);
     renderList([]);
     markLastKind();
+    // 拖文件到 exe 图标启动时，后端可能在页面加载完之前就把队列塞好了，
+    // 那次推送会丢。这里主动取一次，避免「明明导入了却显示空」。
+    try {
+      if (typeof pywebview.api.items === 'function'){
+        const st = await pywebview.api.items();
+        if (st && st.length) renderList(st);
+      }
+    } catch(e){}
     refreshDrafts();
     if (info.first) openModal('关于言札', ABOUT_HTML);
     booted = true;
+    // 开局每两秒向后端报一次活：窗口没画出来时后端收不到，会自己去换兼容模式。
+    // 只报前 24 秒 —— 那之后界面显然是活的，继续报会和转写线程的推送抢锁。
+    try { pywebview.api.alive(); } catch(e){}
+    let _beat = 0;
+    const _bt = setInterval(()=>{
+      try { pywebview.api.alive(); } catch(e){}
+      if (++_beat > 12) clearInterval(_bt);
+    }, 2000);
   } finally {
     booting = false;
   }

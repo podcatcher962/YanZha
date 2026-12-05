@@ -1,6 +1,6 @@
 # 言札 · YanZha
 
-**v0.7.2** · 2026-11-21
+**v0.8.0** · 2026-12-05
 
 把录音、播客、会议、视频，变成能直接用的文字稿。
 
@@ -15,7 +15,8 @@ Windows 10/11 64 位 · 单文件程序 + 本地模型 · MIT 开源
 *Turn recordings, podcasts, meetings and videos into usable transcripts.
 Fully offline — nothing uploaded, no account, no time limit, free.
 Five languages auto-detected (Chinese / English / Japanese / Korean /
-Cantonese), speaker diarization, glossary, 8 export formats. Windows x64, MIT.*
+Cantonese), speaker diarization, glossary, whole-folder batch import,
+8 export formats. Windows x64, MIT.*
 *— [English section below ↓](#english)*
 
 ---
@@ -48,13 +49,62 @@ Cantonese), speaker diarization, glossary, 8 export formats. Windows x64, MIT.*
 | **导出前检查** | 点导出时先扫一遍，只报**根本没人说过的**东西：只剩标点的空壳句、（音乐）（掌声）这类标注、同一段被识别两遍（按时间戳重叠判定）。句子长短、口头重复一概不管——不改也能照样导；真没问题就不弹窗 |
 | **八种导出** | txt / md / Word / srt / vtt / 带时间戳 txt / 结构化 json / 校对稿 |
 | **拿出去改再粘回来** | 「导出 → 校对稿」存一份一行一句、行首带编号的 txt，拿给任何工具改；改完「导出 → 粘贴改好的稿子」把整篇贴回来，按编号逐句落回，时间戳和说话人都保留。删了编号的行跳过，其余照常回填；程序全程不联网，稿子出不出这台电脑由你决定 |
-| **批量导出** | 一次转了十个文件，选一个文件夹按同一种格式全部导出；撞名不覆盖，自动加 `-2` |
+| **整个文件夹** | 点「文件夹」选一个目录，里面的音频按文件名顺序全部排队，子目录也扫；数字按大小排（第 2 集在第 10 集前面），重复的自动跳过，拖文件夹进来也行 |
+| **批量导出** | 一次转了十个文件，选一个文件夹按同一种格式全部导出；撞名不覆盖，自动加 `-2`。导入时是 `CD1 / CD2` 的，导出还原成同样的子目录 |
 | **音视频通吃** | 音频 mp3 m4a wav flac aac ogg opus wma；视频 mp4 mkv mov avi flv webm ts m4v |
 | **视频自带字幕** | 视频里带文本字幕流（播放器能开关的那种）的，不用识别，点「字幕」直接把字幕导成文字稿，一个字不差；蓝光 PGS / DVD 那种图片字幕会明说「得靠识别」 |
 | **自动标点断句** | 模型自带标点，按句整理成段，不是一坨没有标点的流水 |
 | **逐字时间戳** | 字幕能精确到每一句的起止，导入剪映、Premiere、B 站 |
 | **字幕自动折行** | srt / vtt 里一句太长会断成两行，剪映里不溢屏 |
 | **可中断** | 进度实时、还剩几分钟也一起算给你；随时能停；改「区分说话人」勾选不用重跑识别 |
+
+---
+
+## v0.8.0 改了什么（实测过的）
+
+两条需求指向同一件事：**「一季播客几十集，能不能整个文件夹一起转」**。
+
+**① 选一个文件夹，里面的音频全排队** — 左上方多了一个「文件夹」按钮。选中目录后，
+里面所有音频（mp3 / m4a / wav / flac / aac / ogg / opus / wma 和常见视频）按文件名顺序
+排进队列，一次转完。**子文件夹也会扫**：播客的「CD1、CD2」、有声书的「第一回」目录都算。
+
+**② 排序按数字走** — 第 2 集排在第 10 集前面，不是按字符码把 10 塞到 2 前头。
+列表里会显示它来自哪个子目录（如 CD1），稿子对不上耳朵时知道该回去翻哪一集。
+
+**③ 重复的自动跳过** — 同一个文件导两次不会排两遍；隐藏文件、
+`$RECYCLE.BIN`、`System Volume Information` 这类目录不扫。
+
+**④ 拖文件夹也能用** — 直接把文件夹拖进窗口，或拖到 exe 图标上，一样展开。
+
+**⑤ 全部导出会还原子目录** — 转完点「导出 → 全部」，稿子按导入时的结构落到
+`CD1/01.txt`、`CD2/01.txt`，不会几十个同名文件堆在一个目录里互相顶掉。同名不覆盖，自动加序号。
+
+**⑥ 队列总进度** — 两条以上时，按钮下面多一行「共 12 条 · 已完成 5 · 正在转 1」，
+不用一条条数还剩几个。
+
+**⑦ 记住上次的目录** — 导入对话框直接开在上次选过的地方。一季播客分十几次导，
+不用每次从「此电脑」重新点进去。
+
+**和夜车厢接轨**：夜车厢（安卓）的「导出到电脑」把整篇音频写到
+`Download/夜车厢/导出/<来源名>/`，附一份 `清单.txt`（曲名、时长、标记点）。
+用数据线或网盘把这个文件夹带到电脑，在言札点「文件夹」选它，整批就排好了。
+
+**⑧ 界面起不来会自己救** — 极少数机器上 WebView2 的渲染进程起不来，窗口是一块白板
+（2026-12-05 在一台 Win11 上实测到：WebView2 158.0.4370.45，正常模式与「只关硬件加速」
+都白屏，加 `--no-sandbox` 立刻正常）。现在软件自己分两级退让：先关硬件加速重开，
+还不行再关渲染沙箱重开，两级都不行才弹一句人话说明怎么修。想恢复原样：
+`YanZha.exe --gpu`；想手动指定级别：`YanZha.exe --compat 2`。
+
+**本版实测**：
+
+| 项目 | 结果 |
+|---|---|
+| 文件夹扫描单测（`tools/test_folder_080.py`） | **全过**：自然排序（1/2/10）、两层子目录递归、跳过隐藏与回收站、重复导入全跳过、子目录标记、不存在的路径不崩 |
+| 整批导出单测（`tools/test_export_080.py`） | **全过**：4 条按 CD1 / CD2 / 根三层落盘，重复导出另起名不覆盖 |
+| 界面渲染（`tools/preview_ui_080.py`） | 同一份 HTML 用 Edge 渲染：三个按钮一行不挤、CD1/CD2 小字正常、汇总行文案正确 |
+| 端到端（夜车厢 → 言札） | 手机导出「江南春潮」4 条 mp3（105 MB）→ 拉到电脑 → 言札传目录 → 日志 `导入 4 个，跳过 0 个`；最长那条 41:58 转出 636 句 9095 字，用时 1 分 46 秒 |
+| 整批连转 | 两个文件连转：第 1 个 15 秒纯音乐正确报「没听出内容」，第 2 个照常出稿，队列不卡 |
+| 兼容模式 | 清掉设置后启动：正常 → 关 GPU → 关沙箱，两级自动升级，第三级起来界面完整、无报错 |
 
 ---
 
@@ -570,6 +620,46 @@ no GPU required.
 | **Word-level timestamps** | Subtitles precise enough for Premiere / Final Cut / Bilibili |
 | **Resumable** | Live progress with an estimated time remaining, stop anytime; toggling diarization does not re-run recognition |
 
+### v0.8.0 — what changed (measured)
+
+Two requests, one thing: **"a season of podcasts is dozens of episodes — can I point it at
+a folder and walk away?"**
+
+**① Pick a folder, everything in it queues up.** A new **Folder** button next to Add files.
+Every audio file inside (mp3 / m4a / wav / flac / aac / ogg / opus / wma, plus the usual
+video containers) queues in filename order and runs through in one go. **Subfolders are
+scanned too** — a podcast's CD1/CD2, an audiobook's per-chapter directories.
+
+**② Ordering is numeric.** Episode 2 sorts before episode 10, instead of 10 landing ahead
+of 2 on character codes. Each row shows the subfolder it came from, so when the text does
+not match what you hear you know which disc to go back to.
+
+**③ Duplicates are skipped.** Adding the same file twice does not queue it twice; hidden
+files, `$RECYCLE.BIN` and `System Volume Information` are not scanned.
+
+**④ Dropping a folder works.** Drag a folder onto the window, or onto the exe icon.
+
+**⑤ Export all preserves the folder tree.** After transcribing, Export → All writes
+`CD1/01.txt`, `CD2/01.txt` rather than dozens of same-named files colliding in one
+directory. Existing files are never overwritten; a number is appended.
+
+**⑥ Queue summary.** With more than one item, a line under the buttons reads
+"12 files · 5 done · 1 running".
+
+**⑦ The last folder is remembered.** The import dialog opens where you left off.
+
+**Joining up with NightCarriage (夜车厢, Android)**: its "Export to PC" writes the whole
+recording set to `Download/夜车厢/导出/<source>/` with a `清单.txt` listing names, lengths
+and marks. Take that folder to the computer, hit **Folder** in YanZha, and the batch is queued.
+
+**Measured in this release**: folder-scan tests (natural order, two-level recursion,
+skipping hidden/recycle dirs, duplicate import, subfolder tags, missing paths), export-tree
+tests (CD1 / CD2 / root layout, no overwrite on re-export), UI rendered from the same HTML,
+and an end-to-end run: 4 mp3 (105 MB) exported on the phone → pulled to the PC → YanZha
+logged `导入 4 个，跳过 0 个`.
+
+---
+
 ### v0.7.2 — what changed (measured)
 
 One request from a user: **"is there any way to get the text out of a video?"**
@@ -892,4 +982,4 @@ compliance table and [`licenses/`](licenses/) for the full text.
 **© 永远的兰兰 · Lanlan Eternal**
 
 仓库 / Repository：https://github.com/podcatcher962/YanZha
-版本 / Version：v0.7.2 · 2026-11-21
+版本 / Version：v0.8.0 · 2026-12-05

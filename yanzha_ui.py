@@ -50,7 +50,47 @@ def _init_log():
 
 
 APP_TITLE = '言札'
-VERSION = '0.7.2'
+VERSION = '0.8.0'
+
+# ---------------- 文件夹批量导入 ----------------
+# 「整个文件夹一起转」是最常被问的一个用法：一季播客、一整场会议、
+# 手机里导出来的一批录音，谁也不想一个个点。
+# 扩展名跟 pick_files 的过滤器保持一致，避免「选了文件夹却漏掉 m4a」。
+AUDIO_EXT = ('.mp3', '.m4a', '.wav', '.flac', '.aac', '.ogg', '.opus',
+             '.wma', '.mp4', '.mkv', '.mov', '.avi', '.flv', '.webm',
+             '.ts', '.m4v')
+
+# 这些目录里不会有要转的东西，扫进去只会让队列多出一堆垃圾
+_SKIP_DIR = {'$RECYCLE.BIN', 'System Volume Information', '.git',
+             'node_modules', '__pycache__', '.svn', '.idea', '.vscode'}
+
+
+def _natkey(s: str):
+    """自然排序：第2集要排在第10集前面，别按字符码把 10 塞到 2 前头。"""
+    return [int(x) if x.isdigit() else x.lower()
+            for x in re.split(r'(\d+)', s)]
+
+
+def scan_audio_folder(root: str, limit: int = 2000):
+    """递归扫一个文件夹，按目录顺序 + 自然排序返回音频文件。
+
+    为什么递归：播客导出常是「节目名/CD1、CD2」，有声书是「第一回、第二回」
+    各一层。只看顶层会漏掉大半。
+    为什么排序：转写是按队列顺序跑的，顺序乱了回头看稿子对不上耳朵。
+    """
+    out = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted([d for d in dns
+                         if not d.startswith('.') and d not in _SKIP_DIR],
+                        key=_natkey)
+        for fn in sorted(fns, key=_natkey):
+            if fn.startswith('.'):
+                continue
+            if os.path.splitext(fn)[1].lower() in AUDIO_EXT:
+                out.append(os.path.join(dp, fn))
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 _init_log()
@@ -315,6 +355,7 @@ def _logged(fn):
 class Api:
     def __init__(self):
         self._window = None
+        self._beat = 0.0         # 界面最后一次报到的时间，_diag 靠它判断有没有活气
         self._engine = C.Transcriber()
         self._items = []          # [{path,name,size,duration,status,progress,msg,sentences,error}]
         self._lock = threading.Lock()
@@ -338,16 +379,31 @@ class Api:
     # ---------------- 窗口
     def bind(self, window):
         self._window = window
+        self._need_sync = False
+
+    def alive(self):
+        """界面每两秒喊一声，用来判断窗口是不是真的画出来了（不写日志，别刷屏）。"""
+        self._beat = time.time()
+        return True
 
     def _push(self, fn, *args):
         """把状态推给界面（安全失败，界面关了也不崩）。"""
         try:
             self._window.evaluate_js('%s(%s)' % (fn, ','.join(json.dumps(a, ensure_ascii=False) for a in args)))
         except Exception:
-            pass
+            # 界面还没起来时推过去就丢了：拖文件到 exe 图标启动就是这种情况
+            # （导入比页面加载快）。记一笔，等界面自己来取。
+            self._need_sync = True
+
+    @_logged
+    def items(self):
+        """界面启动后来取一次列表 —— 补上「推早了丢掉」的那份状态。"""
+        self._need_sync = False
+        return self._state()
 
     def _state(self):
         return [{'idx': i, 'name': it['name'], 'status': it['status'],
+                 'sub': it.get('sub') or '',
                  'progress': it['progress'], 'msg': it['msg'],
                  'duration': it['duration'], 'chars': sum(len(s.text) for s in it['sentences']),
                  'speakers': len({s.speaker for s in it['sentences'] if s.speaker}),
@@ -405,28 +461,67 @@ class Api:
         ]
         t0 = time.time()
         log.info('打开文件对话框…')
+        # 上次从哪儿选的，这次还开在那儿。一季播客分十几次导的时候，
+        # 每次都从「此电脑」重新点进去很烦。
+        last = load_settings().get('indir') or ''
         try:
-            paths = ND.open_files('添加音视频文件', pairs)
+            paths = ND.open_files('添加音视频文件', pairs,
+                                  initial_dir=last if os.path.isdir(last) else None)
         except Exception:
             log.exception('原生对话框失败，退回系统接口')
             paths = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=True)
         log.info('对话框返回 %d 个，耗时 %.1f 秒', len(paths or []), time.time() - t0)
         if not paths:
-            return []
+            return {'added': 0, 'skipped': 0}
+        self._remember_in(paths[0])
         return self.add_paths(list(paths))
 
+    @_logged
+    def pick_folder(self):
+        """选一个文件夹，里面的音频全部排队。
+
+        和「添加音视频文件」分成两个按钮是有意的：文件夹导入一次会塞进
+        几十上百条，用户得先知道自己在干什么，不该和单选混在一个对话框里。
+        """
+        t0 = time.time()
+        try:
+            d = ND.open_folder('选一个文件夹，里面的音频会一起排队')
+        except Exception:
+            log.exception('文件夹对话框失败')
+            return {'added': 0, 'skipped': 0, 'folder': '', 'error': '打不开文件夹对话框'}
+        if not d:
+            return {'added': 0, 'skipped': 0, 'folder': ''}
+        log.info('选文件夹 %s，对话框耗时 %.1f 秒', d, time.time() - t0)
+        save_setting('indir', d)
+        r = self.add_paths([d])
+        r['folder'] = os.path.basename(d.rstrip('\\/')) or d
+        return r
+
     def add_paths(self, paths):
-        added = []
-        for p in paths:
-            p = os.path.abspath(p)
-            if not os.path.isfile(p):
-                continue
-            if any(it['path'] == p for it in self._items):
-                continue
+        """加文件，也加文件夹。返回 {'added': n, 'skipped': n}。
+
+        拖进来的东西里可能混着文件夹 —— WebView2 拖目录时同样给一个 File，
+        path 就是目录本身。这里一并展开，用户不用先想清楚拖的是哪一种。
+        """
+        seen = {it['path'] for it in self._items}
+        added = skipped = 0
+
+        def put(path, sub=''):
+            nonlocal added, skipped
+            if path in seen:
+                skipped += 1
+                return
+            try:
+                size = os.path.getsize(path)
+            except Exception:
+                skipped += 1
+                return
+            seen.add(path)
             self._items.append({
-                'path': p, 'name': os.path.basename(p),
-                'size': os.path.getsize(p), 'duration': 0.0,
+                'path': path, 'name': os.path.basename(path),
+                'sub': '' if sub in ('.', '') else sub,
+                'size': size, 'duration': 0.0,
                 'status': 'wait', 'progress': 0.0, 'msg': '',
                 'sentences': [], 'error': '',
                 'raw': [],            # 不带说话人的句子，改勾选时复用
@@ -435,9 +530,24 @@ class Api:
                 'source': '',         # 'asr' 识别 / 'subs' 字幕导入
                 'subs': None,         # 探测到的字幕轨缓存（只在被问到时填）
             })
-            added.append(p)
+            added += 1
+
+        for p in paths:
+            p = os.path.abspath(str(p))
+            if os.path.isdir(p):
+                files = scan_audio_folder(p)
+                if not files:
+                    skipped += 1        # 空文件夹，或里面根本没有音频
+                    continue
+                for f in files:
+                    put(f, os.path.relpath(os.path.dirname(f), p))
+            elif os.path.isfile(p):
+                put(p)
+            else:
+                skipped += 1
+        log.info('导入 %d 个，跳过 %d 个（重复或不是音频）', added, skipped)
         self._sync()
-        return added
+        return {'added': added, 'skipped': skipped}
 
     def remove(self, idx):
         if 0 <= idx < len(self._items) and not self._running:
@@ -526,7 +636,11 @@ class Api:
                 break
             it = self._items[i]
             it['status'] = 'run'
-            self._sync()
+            log.info('开始转写 %d/%d：%s', n, len(todo), it['name'])
+            try:
+                self._sync()
+            except Exception:
+                log.exception('推界面失败（继续转）')
 
             def prog(p, msg, idx=i):
                 it2 = self._items[idx]
@@ -560,6 +674,8 @@ class Api:
                 elif not res['sentences']:
                     it['status'] = 'error'
                     it['error'] = '没听出内容（静音或全是噪声？）'
+                    log.warning('转写失败（没内容）%s：时长 %.1f 秒',
+                                it['name'], res.get('duration') or 0)
                 else:
                     it['status'] = 'done'
                     it['progress'] = 1.0
@@ -603,14 +719,20 @@ class Api:
             except C.DecodeError as e:
                 it['status'] = 'error'
                 it['error'] = str(e)
+                log.warning('转写失败（解码）%s：%s', it['name'], e)
             except Exception as e:
                 it['status'] = 'error'
                 it['error'] = '出错：%s' % e
+                log.exception('转写失败 %s', it['name'])
             if it['status'] == 'done':
                 self._draft_save(i)       # 转完先存一份，关窗口也不丢
-            self._sync()
-            if it['status'] == 'done':
-                self._push('showResult', i)
+            # 推界面这一步不能把整批拖死：某一条推送出问题，后面的照样转
+            try:
+                self._sync()
+                if it['status'] == 'done':
+                    self._push('showResult', i)
+            except Exception:
+                log.exception('推界面失败（不影响后面的转写）')
         self._running = False
         self._sync()
         self._push('onAllDone', round(time.time() - t_all, 1))
@@ -1679,11 +1801,22 @@ class Api:
                'proof': 'txt'}[kind]
         n = fail = 0
         for i in done:
-            stem = os.path.splitext(self._items[i]['name'])[0]
-            p = os.path.join(d, '%s.%s' % (stem, ext))
+            it = self._items[i]
+            stem = os.path.splitext(it['name'])[0]
+            # 导入时是「专辑/CD1、CD2」，导出也照原样分层 —— 平铺一地的话，
+            # 一份三百集的评书导出来就是三百个文件堆在同一个目录里。
+            dst = d
+            sub = (it.get('sub') or '').strip()
+            if sub:
+                dst = os.path.join(d, *[x for x in sub.split(os.sep) if x])
+                try:
+                    os.makedirs(dst, exist_ok=True)
+                except Exception:
+                    dst = d
+            p = os.path.join(dst, '%s.%s' % (stem, ext))
             k = 2
             while os.path.exists(p):        # 不覆盖同名的旧文件
-                p = os.path.join(d, '%s-%d.%s' % (stem, k, ext))
+                p = os.path.join(dst, '%s-%d.%s' % (stem, k, ext))
                 k += 1
             if self._write(i, kind, p):
                 self._draft_save(i, exported=True)
@@ -1701,6 +1834,13 @@ class Api:
         d = os.path.dirname(os.path.abspath(path or ''))
         if d and os.path.isdir(d):
             save_setting('outdir', d)
+
+    def _remember_in(self, path):
+        """记住这次从哪儿导入的。选的是文件就存它的目录，是目录就存它自己。"""
+        p = os.path.abspath(path or '')
+        d = p if os.path.isdir(p) else os.path.dirname(p)
+        if d and os.path.isdir(d):
+            save_setting('indir', d)
 
     def copy_text(self, idx):
         if not (0 <= idx < len(self._items)):
@@ -1817,31 +1957,172 @@ def _after_start(api=None):
         except Exception:
             pass
         _t.sleep(0.2)
-    # 把文件拖到 exe 图标上、或「右键 → 打开方式 → 言札」时，直接排进队列
+    # 把文件/文件夹拖到 exe 图标上、或「右键 → 打开方式 → 言札」时，直接排进队列。
+    # 不过滤 isfile：拖一个文件夹过来是很自然的用法，交给 add_paths 去展开。
     try:
-        files = [p for p in sys.argv[1:] if os.path.isfile(p)]
+        files = [p for p in sys.argv[1:] if os.path.exists(p)]
         if files and api is not None:
             api.add_paths(files)
-            log.info('命令行带入 %d 个文件', len(files))
+            log.info('命令行带入 %d 项', len(files))
     except Exception:
         log.exception('处理命令行文件失败')
-
-
-def _diag(window):
-    """启动后盯着界面状态，把关键信息写进日志（排查用，正式版保留无妨）。"""
-    import time as _t
-    for i in range(8):
-        _t.sleep(2)
+    # --auto：命令行带入文件后直接开转，做批量回归用（正常使用不用管它）
+    if '--auto' in sys.argv and api is not None:
         try:
-            a = window.evaluate_js('typeof window.pywebview')
-            b = window.evaluate_js('(window.pywebview && typeof window.pywebview.api) || "none"')
-            c = window.evaluate_js('typeof booted === "undefined" ? "noVar" : (booted ? "booted" : "idle")')
-            log.info('UI 状态 %ds: pywebview=%s api=%s boot=%s', (i + 1) * 2, a, b, c)
-        except Exception as e:
-            log.info('UI 状态 %ds: 取不到（%s）', (i + 1) * 2, e)
+            log.info('--auto：直接开始转写')
+            api.start()
+        except Exception:
+            log.exception('--auto 启动转写失败')
+
+
+def _blank_hint():
+    """界面白屏时给一句人话。
+
+    用的是 Windows 原生弹窗，不经过 WebView2 —— 组件坏的时候正好只有它能用。
+    实测踩过：WebView2 渲染挂掉时窗口是一块白板，用户只会以为软件坏了。
+    """
+    msg = ('言札的界面没能显示出来。\n\n'
+           '软件已经试过两种兼容模式（关掉硬件加速、关掉渲染沙箱），都不行，'
+           '说明这台电脑上的 Microsoft Edge WebView2 组件本身出了问题。'
+           '重装一次通常就好：\n'
+           'https://developer.microsoft.com/microsoft-edge/webview2/\n\n'
+           '装的是「Evergreen Standalone Installer」那一项。\n'
+           '稿子没有丢，修好之后重开就能接着用。')
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, msg, '言札 · 界面没能显示', 0x40)   # MB_ICONINFORMATION
+    except Exception:
+        log.exception('弹白屏提示失败')
+
+
+# 界面起不来时按级往下试。0 = 正常，1 = 关硬件加速，2 = 再关沙箱。
+# 2026-12-05 实测（WebView2 158.0.4370.45，Win11）：这台机器上正常模式窗口一片白，
+# `evaluate_js` 超时不回；只加 `--disable-gpu` 仍是白板；加 `--no-sandbox` 立刻正常。
+# 换干净的用户数据目录无效，所以不是缓存坏了，是渲染进程起不来。
+COMPAT_FLAGS = {
+    1: '--disable-gpu --disable-gpu-compositing --disable-software-rasterizer',
+    2: '--no-sandbox --disable-gpu --disable-gpu-compositing',
+}
+
+
+def _compat_level():
+    """当前该用哪一级。老的 gpu_off 键当作第 1 级，不用迁数据。"""
+    st = load_settings()
+    lv = st.get('compat')
+    if isinstance(lv, int) and lv > 0:
+        return min(lv, 2)
+    if st.get('gpu_off'):
+        return 1
+    return 0
+
+
+def _apply_compat():
+    """按设置给 WebView2 加启动参数。
+
+    必须在 `create_window` 之前设好 —— 环境变量是 WebView2 建浏览器进程时读的。
+    """
+    lv = _compat_level()
+    if not lv:
+        return 0
+    arg = COMPAT_FLAGS.get(lv, COMPAT_FLAGS[2])
+    old = os.environ.get('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '').strip()
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (old + ' ' + arg).strip()
+    log.info('兼容模式 %d：%s', lv, arg)
+    return lv
+
+
+def _relaunch_in_compat(window=None):
+    """界面起不来时自己升一级重开，不让用户面对一块白板。升到顶就不再来。"""
+    lv = _compat_level()
+    if lv >= 2:
+        return False
+    save_setting('compat', lv + 1)
+    log.warning('界面没起来，升到兼容模式 %d 重开', lv + 1)
+    try:
+        exe = sys.executable
+        if getattr(sys, 'frozen', False):
+            cmd = [exe] + sys.argv[1:]
+        else:
+            cmd = [exe] + sys.argv
+        # 先让新进程把架子搭起来再让位：两个实例几乎同时解包时，
+        # pythonnet 会找不到运行时（报 Cannot find win-arm64），2026-12-05 实测踩到
+        time.sleep(0.8)
+        # 关键：onefile 的子进程默认会**复用父进程解出来的临时目录**
+        # （靠 _PYI_APPLICATION_HOME_DIR / _MEIPASS2 这两个环境变量）。
+        # 父进程一退就把那个目录删了，子进程随即缺 DLL —— 就是那个
+        # "Cannot find win-arm64"。清掉这两个变量，让子进程自己解一份。
+        env = dict(os.environ)
+        for k in ('_PYI_APPLICATION_HOME_DIR', '_MEIPASS2', '_PYI_ARCHIVE_FILE'):
+            env.pop(k, None)
+        subprocess.Popen(cmd, cwd=os.getcwd(), close_fds=True, env=env)
+    except Exception:
+        log.exception('兼容模式重开失败')
+        save_setting('compat', lv)      # 退回去，下次还能再试
+        return False
+    # 走正常退出这条路，onefile 才能把自己解出来的临时目录删掉；
+    # 万一窗口销毁卡住（WebView2 都起不来时很可能），3 秒后硬退。
+    def _hard_exit():
+        time.sleep(3)
+        os._exit(0)
+    threading.Thread(target=_hard_exit, daemon=True).start()
+    try:
+        if window is not None:
+            window.destroy()
+    except Exception:
+        log.exception('销毁旧窗口失败，准备硬退')
+    return True
+
+
+def _diag(window, api=None):
+    """盯着界面有没有活气。
+
+    做法是**让界面自己报活**（前端每两秒调一次 api.alive），这边只看时间戳。
+    原来是从 Python 侧调 `evaluate_js` 探活 —— 这条路不能走：WebView2 挂掉时
+    那次调用永远不返回，而它是跨进 .NET 的调用，线程丢在那里不管，过一会儿
+    .NET 就抛未处理异常、弹出「应用程序中发生了未经处理的异常」的系统框
+    （2026-12-05 实测踩到）。反过来让 JS 主动喊一声，Python 这边不碰 .NET，最省心。
+    """
+    import time as _t
+    fails = 0
+    for i in range(10):
+        _t.sleep(2)
+        beat = getattr(api, '_beat', 0) if api is not None else 0
+        quiet = _t.time() - beat
+        if beat and quiet < 6:
+            log.info('UI 状态 %ds: 有活气（%.1f 秒前报到）', (i + 1) * 2, quiet)
+            fails = 0
+            continue
+        fails += 1
+        if beat:
+            log.info('UI 状态 %ds: 界面没报到（静默 %.1f 秒）', (i + 1) * 2, quiet)
+        else:
+            log.info('UI 状态 %ds: 界面一次都没报到', (i + 1) * 2)
+        # 连续两次没报到 = 窗口根本没画出来。先试兼容模式（自己重开一次），
+        # 兼容模式也不行才解释一句 —— 白板最让人以为软件坏了。
+        if fails == 2 and _relaunch_in_compat(window):
+            return
+        if fails == 3:
+            _blank_hint()
+            return
 
 
 def main():
+    # --gpu：手动清掉兼容模式（它一旦记下就一直用，得留个回头路）
+    if '--gpu' in sys.argv:
+        save_setting('compat', 0)
+        save_setting('gpu_off', 0)
+        log.info('已清掉兼容模式，恢复正常渲染')
+    # --compat N：直接指定级别（0 正常 / 1 关 GPU / 2 关沙箱），排查时省得来回试
+    for i, a in enumerate(sys.argv):
+        if a == '--compat' and i + 1 < len(sys.argv):
+            try:
+                save_setting('compat', max(0, min(2, int(sys.argv[i + 1]))))
+                log.info('兼容模式手动指定为 %s', sys.argv[i + 1])
+            except Exception:
+                log.exception('--compat 参数不对：%s', sys.argv[i + 1])
+    _apply_compat()
+
     api = Api()
     html = os.path.join(HERE, 'yanzha.html')
     # 窗口底色跟主题走：亮色主题下开窗不再先闪一下黑
@@ -1851,7 +2132,7 @@ def main():
         width=1180, height=760, min_size=(900, 600),
         background_color=bg, text_select=True)
     api.bind(window)
-    threading.Thread(target=_diag, args=(window,), daemon=True).start()
+    threading.Thread(target=_diag, args=(window, api), daemon=True).start()
     webview.start(lambda: _after_start(api), debug=False)
 
 
